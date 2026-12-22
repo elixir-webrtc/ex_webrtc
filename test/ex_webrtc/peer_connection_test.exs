@@ -1120,6 +1120,7 @@ defmodule ExWebRTC.PeerConnectionTest do
                bytes_received: 0,
                packets_sent: 0,
                packets_received: 0,
+               selected_candidate_pair_id: nil,
                selected_candidate_pair_changes: 0,
                unmatched_requests: 0
              }
@@ -1219,6 +1220,27 @@ defmodule ExWebRTC.PeerConnectionTest do
     assert Map.get(groups, :candidate_pair, []) != []
   end
 
+  defmodule SelectedPairTransport do
+    def get_stats(pid, timeout) do
+      pair = %ExICE.CandidatePair{id: 3, local_cand_id: 1, remote_cand_id: 2, priority: 10}
+
+      pid
+      |> ExICE.ICEAgent.get_stats(timeout)
+      |> Map.merge(%{candidate_pairs: [pair], selected_candidate_pair_id: pair.id})
+    end
+  end
+
+  test "get_stats/1 links the transport to the pair selected by ICE" do
+    {:ok, pc} = PeerConnection.start_link()
+    state = :sys.get_state(pc)
+    state = %{state | ice_transport: SelectedPairTransport}
+
+    assert {:reply, stats, _state} =
+             PeerConnection.handle_call(:get_stats, {self(), make_ref()}, state)
+
+    assert %{type: :candidate_pair, id: 3} = stats[stats.transport.selected_candidate_pair_id]
+  end
+
   test "get_stats/1 reports remote_inbound_rtp once receiver reports arrive" do
     {:ok, pc1} = PeerConnection.start_link()
     {:ok, pc2} = PeerConnection.start_link()
@@ -1290,6 +1312,7 @@ defmodule ExWebRTC.PeerConnectionTest do
     stats = PeerConnection.get_stats(pc)
 
     assert %{ice_state: :new, ice_role: :unknown, ice_local_ufrag: nil} = stats.transport
+    assert stats.transport.selected_candidate_pair_id == nil
     assert Process.alive?(pc)
   end
 
