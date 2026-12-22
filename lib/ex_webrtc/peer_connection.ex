@@ -428,6 +428,11 @@ defmodule ExWebRTC.PeerConnection do
   For more information, refer to the [RTCPeerConnection: getStats() method](https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/getStats).
   See [RTCStatsReport](https://www.w3.org/TR/webrtc/#rtcstatsreport-object) for the output structure.
 
+  `stats.transport.selected_candidate_pair_id` identifies the selected ICE pair in the
+  same report. It is `nil` when no pair is selected or the ICE transport does not
+  report the selection. Use the pair's `local_candidate_id` and `remote_candidate_id`
+  to look up the individual candidates.
+
   If the underlying ICE or DTLS transport does not respond in time (e.g. it is
   overloaded), the corresponding stats are degraded to nil/empty values instead
   of raising, so this function always returns.
@@ -1414,6 +1419,7 @@ defmodule ExWebRTC.PeerConnection do
         bytes_received: ice_stats.bytes_received,
         packets_sent: ice_stats.packets_sent,
         packets_received: ice_stats.packets_received,
+        selected_candidate_pair_id: ice_stats[:selected_candidate_pair_id],
         selected_candidate_pair_changes: ice_stats.selected_candidate_pair_changes,
         unmatched_requests: ice_stats.unmatched_requests
       }
