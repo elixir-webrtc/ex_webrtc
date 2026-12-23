@@ -1736,6 +1736,68 @@ defmodule ExWebRTC.PeerConnectionTest do
     refute_receive {:ex_webrtc, ^pc2, :negotiation_needed}, 0
   end
 
+  test "rejects mlines of unsupported media types" do
+    {:ok, pc} = PeerConnection.start_link()
+
+    text_mline =
+      ExSDP.Media.new("text", 9, "UDP/TLS/RTP/SAVPF", [98])
+      |> ExSDP.add_attributes([:rtcp_mux, :sendrecv])
+      |> ExSDP.add_attributes(
+        setup: :active,
+        mid: "0",
+        ice_ufrag: "someufrag",
+        ice_pwd: "somepwd",
+        fingerprint: {:sha256, @fingerprint}
+      )
+      |> ExSDP.add_attribute(%ExSDP.Attribute.RTPMapping{
+        payload_type: 98,
+        encoding: "t140",
+        clock_rate: 1000
+      })
+
+    audio_mline =
+      @audio_mline
+      |> ExSDP.delete_attribute(:mid)
+      |> ExSDP.add_attribute({:mid, "1"})
+      |> ExSDP.add_attribute(%ExSDP.Attribute.RTPMapping{
+        payload_type: 108,
+        encoding: "opus",
+        clock_rate: 48_000,
+        params: 2
+      })
+
+    sdp =
+      ExSDP.new()
+      |> ExSDP.add_attribute(%ExSDP.Attribute.Group{semantics: "BUNDLE", mids: [0, 1]})
+      |> ExSDP.add_media([text_mline, audio_mline])
+      |> to_string()
+
+    offer = %SessionDescription{type: :offer, sdp: sdp}
+    :ok = PeerConnection.set_remote_description(pc, offer)
+
+    # RTP sent on the unsupported mline is dropped
+    packet = ExRTP.Packet.new(<<0>>, payload_type: 98) |> ExRTP.Packet.encode()
+    send(pc, {:dtls_transport, self(), {:rtp, packet}})
+
+    {:ok, answer} = PeerConnection.create_answer(pc)
+    :ok = PeerConnection.set_local_description(pc, answer)
+
+    assert [%ExSDP.Media{type: :text, port: 0}, %ExSDP.Media{type: :audio, port: 9}] =
+             ExSDP.parse!(answer.sdp).media
+
+    assert [%RTPTransceiver{kind: :audio, mid: "1"}] = PeerConnection.get_transceivers(pc)
+
+    assert_receive {:ex_webrtc, ^pc, {:track, %MediaStreamTrack{kind: :audio}}}
+    refute_receive {:ex_webrtc, ^pc, {:track, _track}}, 0
+
+    # the rejected mline has to stay in place in subsequent offers
+    {:ok, offer} = PeerConnection.create_offer(pc)
+    :ok = PeerConnection.set_local_description(pc, offer)
+
+    assert [%ExSDP.Media{type: :text, port: 0}, %ExSDP.Media{type: :audio, port: 9}] =
+             ExSDP.parse!(offer.sdp).media
+  end
+
   defp assert_linked_dead(links) do
     Enum.each(links, fn link ->
       if Process.info(link)[:registered_name] != ExWebRTC.Registry.PIDPartition0 do
