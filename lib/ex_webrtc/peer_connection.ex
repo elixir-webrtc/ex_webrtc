@@ -886,11 +886,16 @@ defmodule ExWebRTC.PeerConnection do
       Enum.map(remote_offer.media, fn mline ->
         {:mid, mid} = ExSDP.get_attribute(mline, :mid)
 
-        if SDPUtils.data_channel?(mline) do
-          generate_data_mline(mid, opts)
-        else
-          {_ix, transceiver} = find_transceiver(state.transceivers, mid)
-          RTPTransceiver.to_answer_mline(transceiver, mline, opts)
+        cond do
+          SDPUtils.data_channel?(mline) ->
+            generate_data_mline(mid, opts)
+
+          not SDPUtils.audio_or_video?(mline) ->
+            generate_rejected_mline(mline, mid, opts)
+
+          true ->
+            {_ix, transceiver} = find_transceiver(state.transceivers, mid)
+            RTPTransceiver.to_answer_mline(transceiver, mline, opts)
         end
       end)
 
@@ -1694,7 +1699,8 @@ defmodule ExWebRTC.PeerConnection do
 
       {:noreply, state}
     else
-      :error ->
+      # nil means that the packet belongs to an mline without a transceiver
+      result when result in [:error, nil] ->
         Logger.warning("Unable to demux RTP packet")
         {:noreply, state}
 
@@ -1976,6 +1982,26 @@ defmodule ExWebRTC.PeerConnection do
     |> ExSDP.add_attributes(attributes)
   end
 
+  # rejects an mline of a media type we don't support, see RFC 3264 sec. 6
+  defp generate_rejected_mline(mline, mid, opts) do
+    attributes =
+      [
+        {:mid, mid},
+        {:ice_ufrag, Keyword.fetch!(opts, :ice_ufrag)},
+        {:ice_pwd, Keyword.fetch!(opts, :ice_pwd)},
+        {:ice_options, Keyword.fetch!(opts, :ice_options)},
+        {:fingerprint, Keyword.fetch!(opts, :fingerprint)},
+        {:setup, Keyword.fetch!(opts, :setup)},
+        :inactive
+      ]
+
+    %ExSDP.Media{
+      ExSDP.Media.new(mline.type, 0, mline.protocol, mline.fmt)
+      | connection_data: [%ExSDP.ConnectionData{address: {0, 0, 0, 0}}]
+    }
+    |> ExSDP.add_attributes(attributes)
+  end
+
   # next_mline_idx is future mline idx to use if there are no mlines to recycle
   # next_mid is the next free mid
   defp assign_mlines(
@@ -2037,7 +2063,7 @@ defmodule ExWebRTC.PeerConnection do
 
       transceivers =
         sdp.media
-        |> Enum.reject(&SDPUtils.data_channel?/1)
+        |> Enum.filter(&SDPUtils.audio_or_video?/1)
         |> process_mlines_local(state.transceivers, type, state.owner)
 
       # TODO re-think order of those functions
@@ -2316,7 +2342,13 @@ defmodule ExWebRTC.PeerConnection do
 
   # See W3C WebRTC 4.4.1.4-4.7.10.2
   defp process_mlines_remote(mlines, transceivers, sdp_type, demuxer_ssrcs, config, owner) do
-    mlines_idx = Enum.with_index(mlines)
+    # we don't create transceivers for media types we don't support,
+    # but we have to keep the original mline indices
+    mlines_idx =
+      mlines
+      |> Enum.with_index()
+      |> Enum.filter(fn {mline, _idx} -> SDPUtils.audio_or_video?(mline) end)
+
     do_process_mlines_remote(mlines_idx, transceivers, sdp_type, demuxer_ssrcs, config, owner)
   end
 

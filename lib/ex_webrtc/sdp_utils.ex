@@ -382,6 +382,9 @@ defmodule ExWebRTC.SDPUtils do
   def data_channel?(%ExSDP.Media{fmt: ["webrtc-datachannel"]}), do: true
   def data_channel?(%ExSDP.Media{}), do: false
 
+  @spec audio_or_video?(ExSDP.Media.t()) :: boolean()
+  def audio_or_video?(%ExSDP.Media{type: type}), do: type in [:audio, :video]
+
   defp do_get_ice_credentials(sdp_or_mline) do
     ice_ufrag =
       case ExSDP.get_attribute(sdp_or_mline, :ice_ufrag) do
