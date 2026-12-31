@@ -132,6 +132,22 @@ defmodule ExWebRTC.SDPUtils do
     |> Enum.reject(&(&1 == nil))
   end
 
+  @spec get_bundle_tag(ExSDP.t()) :: {mid :: String.t(), idx :: non_neg_integer()} | nil
+  def get_bundle_tag(%ExSDP{media: media} = sdp) do
+    # The m-line whose mid is first in the BUNDLE group carries the transport
+    # of the whole group. The group is empty when all m-lines are rejected.
+    # See RFC 8843, sec. 2.
+    groups = ExSDP.get_attributes(sdp, ExSDP.Attribute.Group)
+
+    with [%{mids: [mid | _]}] <- filter_groups(groups, "BUNDLE"),
+         idx when idx != nil <-
+           Enum.find_index(media, &(ExSDP.get_attribute(&1, :mid) == {:mid, mid})) do
+      {mid, idx}
+    else
+      _other -> nil
+    end
+  end
+
   @spec get_stream_ids(ExSDP.Media.t()) :: [String.t()]
   def get_stream_ids(media) do
     ExSDP.get_attributes(media, :msid)
@@ -197,16 +213,15 @@ defmodule ExWebRTC.SDPUtils do
 
   @spec add_ice_candidates(ExSDP.t(), [String.t()]) :: ExSDP.t()
   def add_ice_candidates(%ExSDP{media: media} = sdp, candidates) do
-    # We only add candidates to the first mline
+    # We only add candidates to the BUNDLE-tag mline
     # as we don't support bundle-policies other than "max-bundle".
     # See RFC 8829, sec. 4.1.1.
-    case media do
-      [mline | tail] ->
+    case get_bundle_tag(sdp) do
+      {_mid, idx} ->
         candidates = Enum.map(candidates, &{"candidate", &1})
-        mline = ExSDP.add_attributes(mline, candidates)
-        %{sdp | media: [mline | tail]}
+        %{sdp | media: List.update_at(media, idx, &ExSDP.add_attributes(&1, candidates))}
 
-      [] ->
+      nil ->
         sdp
     end
   end

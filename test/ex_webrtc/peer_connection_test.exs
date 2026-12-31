@@ -342,6 +342,65 @@ defmodule ExWebRTC.PeerConnectionTest do
     end
   end
 
+  describe "ICE candidates" do
+    test "are signaled for the first m-line by default" do
+      {:ok, pc} = PeerConnection.start_link()
+      {:ok, _tr} = PeerConnection.add_transceiver(pc, :audio)
+      {:ok, _tr} = PeerConnection.add_transceiver(pc, :video)
+      {:ok, offer} = PeerConnection.create_offer(pc)
+      :ok = PeerConnection.set_local_description(pc, offer)
+
+      assert_receive {:ex_webrtc, ^pc, {:ice_candidate, cand}}
+      assert %{sdp_mid: "0", sdp_m_line_index: 0} = cand
+    end
+
+    test "are signaled for the BUNDLE-tag m-line when the first m-line is rejected" do
+      {:ok, pc1} = PeerConnection.start_link()
+      {:ok, pc2} = PeerConnection.start_link(video_codecs: [])
+      {:ok, _tr} = PeerConnection.add_transceiver(pc1, :video)
+      {:ok, _tr} = PeerConnection.add_transceiver(pc1, :audio)
+      :ok = negotiate(pc1, pc2)
+
+      assert_receive {:ex_webrtc, ^pc2, {:ice_candidate, cand}}
+      assert %{sdp_mid: "1", sdp_m_line_index: 1, candidate: "candidate:" <> attr} = cand
+
+      desc = PeerConnection.get_local_description(pc2)
+      assert [video_mline, audio_mline] = ExSDP.parse!(desc.sdp).media
+      assert video_mline.port == 0
+      assert [] == ExSDP.get_attributes(video_mline, "candidate")
+      assert {"candidate", attr} in ExSDP.get_attributes(audio_mline, "candidate")
+    end
+
+    test "are gathered once there is an m-line that is not rejected" do
+      {:ok, pc1} = PeerConnection.start_link()
+      {:ok, pc2} = PeerConnection.start_link(video_codecs: [])
+      {:ok, _tr} = PeerConnection.add_transceiver(pc1, :video, direction: :sendonly)
+      :ok = negotiate(pc1, pc2)
+
+      # the only m-line was rejected, there is nothing to signal candidates for
+      refute_receive {:ex_webrtc, ^pc2, {:ice_candidate, _cand}}
+      assert :new == PeerConnection.get_ice_gathering_state(pc2)
+
+      {:ok, _tr} = PeerConnection.add_transceiver(pc1, :audio, direction: :sendonly)
+      :ok = negotiate(pc1, pc2)
+
+      assert_receive {:ex_webrtc, ^pc2, {:ice_candidate, cand}}
+
+      # audio reuses the rejected m-line but has a new mid
+      assert %{sdp_mid: "1", sdp_m_line_index: 0, candidate: "candidate:" <> attr} = cand
+
+      desc = PeerConnection.get_local_description(pc2)
+      assert [audio_mline] = ExSDP.parse!(desc.sdp).media
+      assert {:mid, "1"} == ExSDP.get_attribute(audio_mline, :mid)
+      assert {"candidate", attr} in ExSDP.get_attributes(audio_mline, "candidate")
+
+      # pc2's candidates are enough to connect
+      :ok = PeerConnection.add_ice_candidate(pc1, cand)
+      assert_receive {:ex_webrtc, ^pc1, {:connection_state_change, :connected}}, 5000
+      assert_receive {:ex_webrtc, ^pc2, {:connection_state_change, :connected}}, 5000
+    end
+  end
+
   describe "set_remote_description/2" do
     test "MID" do
       {:ok, pc} = PeerConnection.start_link()

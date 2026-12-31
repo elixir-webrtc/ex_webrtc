@@ -1623,14 +1623,23 @@ defmodule ExWebRTC.PeerConnection do
 
   @impl true
   def handle_info({:ex_ice, _from, {:new_candidate, candidate}}, state) do
-    candidate = %ICECandidate{
-      candidate: "candidate:" <> candidate,
-      sdp_mid: "0",
-      sdp_m_line_index: 0
-      # username_fragment: "vx/1"
-    }
+    {_type, local_desc} = state.pending_local_desc || state.current_local_desc
 
-    notify(state.owner, {:ice_candidate, candidate})
+    case SDPUtils.get_bundle_tag(local_desc) do
+      {mid, idx} ->
+        candidate = %ICECandidate{
+          candidate: "candidate:" <> candidate,
+          sdp_mid: mid,
+          sdp_m_line_index: idx
+          # username_fragment: "vx/1"
+        }
+
+        notify(state.owner, {:ice_candidate, candidate})
+
+      nil ->
+        # All m-lines have been rejected, there is nothing the candidate could belong to.
+        :ok
+    end
 
     {:noreply, state}
   end
@@ -2031,7 +2040,9 @@ defmodule ExWebRTC.PeerConnection do
         set_ice_role(state, :local, type, ice_lite)
       end
 
-      if state.ice_gathering_state == :new do
+      # When all m-lines are rejected, there is no m-line our candidates could be
+      # signaled for, so we defer gathering until the next negotiation.
+      if state.ice_gathering_state == :new and SDPUtils.get_bundle_tag(sdp) != nil do
         state.ice_transport.gather_candidates(state.ice_pid)
       end
 
