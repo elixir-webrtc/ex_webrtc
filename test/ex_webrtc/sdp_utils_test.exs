@@ -17,6 +17,24 @@ defmodule ExWebRTC.SDPUtilsTest do
     assert false == SDPUtils.rejected?(mline)
   end
 
+  test "get_bundle_tag/1" do
+    video =
+      ExSDP.Media.new(:video, 0, "UDP/TLS/RTP/SAVPF", [96]) |> ExSDP.add_attribute({:mid, "0"})
+
+    audio =
+      ExSDP.Media.new(:audio, 9, "UDP/TLS/RTP/SAVPF", [111]) |> ExSDP.add_attribute({:mid, "a"})
+
+    sdp = ExSDP.add_media(ExSDP.new(), [video, audio])
+
+    lip_sync = %ExSDP.Attribute.Group{semantics: "LS", mids: ["0", "a"]}
+    bundle = %ExSDP.Attribute.Group{semantics: "BUNDLE", mids: ["a"]}
+
+    assert {"a", 1} ==
+             sdp |> ExSDP.add_attributes([lip_sync, bundle]) |> SDPUtils.get_bundle_tag()
+
+    assert nil == sdp |> ExSDP.add_attribute(%{bundle | mids: []}) |> SDPUtils.get_bundle_tag()
+  end
+
   test "get_ssrc_to_mid/1" do
     {:ok, sdp} =
       """
