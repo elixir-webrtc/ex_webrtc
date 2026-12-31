@@ -1798,6 +1798,52 @@ defmodule ExWebRTC.PeerConnectionTest do
              ExSDP.parse!(offer.sdp).media
   end
 
+  test "stops the transceiver when renegotiation changes its mline to an unsupported type" do
+    {:ok, pc} = PeerConnection.start_link()
+
+    answer = fn type, mid, codec ->
+      mline =
+        %ExSDP.Media{@audio_mline | type: type, fmt: [codec.payload_type]}
+        |> ExSDP.delete_attribute(:mid)
+        |> ExSDP.add_attribute({:mid, mid})
+        |> ExSDP.add_attribute(codec)
+
+      sdp =
+        ExSDP.new()
+        |> ExSDP.add_attribute(%ExSDP.Attribute.Group{semantics: "BUNDLE", mids: [mid]})
+        |> ExSDP.add_media(mline)
+        |> to_string()
+
+      :ok = PeerConnection.set_remote_description(pc, %SessionDescription{type: :offer, sdp: sdp})
+      {:ok, answer} = PeerConnection.create_answer(pc)
+      :ok = PeerConnection.set_local_description(pc, answer)
+      ExSDP.parse!(answer.sdp).media
+    end
+
+    opus = %ExSDP.Attribute.RTPMapping{
+      payload_type: 108,
+      encoding: "opus",
+      clock_rate: 48_000,
+      params: 2
+    }
+
+    t140 = %ExSDP.Attribute.RTPMapping{payload_type: 98, encoding: "t140", clock_rate: 1000}
+    vp8 = %ExSDP.Attribute.RTPMapping{payload_type: 96, encoding: "VP8", clock_rate: 90_000}
+
+    assert [%ExSDP.Media{port: 9}] = answer.("audio", "0", opus)
+    assert_receive {:ex_webrtc, ^pc, {:track, %MediaStreamTrack{kind: :audio, id: track_id}}}
+
+    assert [%ExSDP.Media{type: :text, port: 0}] = answer.("text", "0", t140)
+    assert_receive {:ex_webrtc, ^pc, {:track_muted, ^track_id}}
+    assert_receive {:ex_webrtc, ^pc, {:track_ended, ^track_id}}
+    assert [] = PeerConnection.get_transceivers(pc)
+
+    # The remote peer can reuse the rejected slot with a new mid.
+    assert [%ExSDP.Media{type: :video, port: 9}] = answer.("video", "2", vp8)
+    assert [%RTPTransceiver{kind: :video, mid: "2"}] = PeerConnection.get_transceivers(pc)
+    assert_receive {:ex_webrtc, ^pc, {:track, %MediaStreamTrack{kind: :video}}}
+  end
+
   defp assert_linked_dead(links) do
     Enum.each(links, fn link ->
       if Process.info(link)[:registered_name] != ExWebRTC.Registry.PIDPartition0 do

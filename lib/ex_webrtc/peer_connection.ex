@@ -2063,7 +2063,7 @@ defmodule ExWebRTC.PeerConnection do
 
       transceivers =
         sdp.media
-        |> Enum.filter(&SDPUtils.audio_or_video?/1)
+        |> Enum.reject(&SDPUtils.data_channel?/1)
         |> process_mlines_local(state.transceivers, type, state.owner)
 
       # TODO re-think order of those functions
@@ -2316,7 +2316,18 @@ defmodule ExWebRTC.PeerConnection do
 
   defp process_mlines_local([mline | mlines], transceivers, :answer, owner) do
     {:mid, mid} = ExSDP.get_attribute(mline, :mid)
-    {idx, tr} = find_transceiver(transceivers, mid)
+
+    # An unsupported mline can still have a transceiver from a previous negotiation.
+    transceivers =
+      case find_transceiver(transceivers, mid) do
+        nil -> transceivers
+        {idx, tr} -> List.replace_at(transceivers, idx, process_mline_local(mline, tr, owner))
+      end
+
+    process_mlines_local(mlines, transceivers, :answer, owner)
+  end
+
+  defp process_mline_local(mline, tr, owner) do
     direction = SDPUtils.get_media_direction(mline)
 
     # Consider scenario where the remote side offers
@@ -2331,13 +2342,9 @@ defmodule ExWebRTC.PeerConnection do
     tr = %{tr | current_direction: direction, fired_direction: direction}
 
     # This is not defined in the W3C but see https://github.com/w3c/webrtc-pc/issues/2927
-    tr =
-      if SDPUtils.rejected?(mline),
-        do: RTPTransceiver.stop(tr, on_track_ended(owner, tr.receiver.track.id)),
-        else: tr
-
-    transceivers = List.replace_at(transceivers, idx, tr)
-    process_mlines_local(mlines, transceivers, :answer, owner)
+    if SDPUtils.rejected?(mline),
+      do: RTPTransceiver.stop(tr, on_track_ended(owner, tr.receiver.track.id)),
+      else: tr
   end
 
   # See W3C WebRTC 4.4.1.4-4.7.10.2
