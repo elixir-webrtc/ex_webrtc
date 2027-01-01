@@ -80,9 +80,10 @@ defmodule ExWebRTC.SDPUtils do
   end
 
   defp ensure_rtcp_mux(sdp) do
-    # Firefox does not add `rtcp_mux` in rejected mlines
+    # Firefox does not add `rtcp_mux` in rejected mlines.
+    # Mlines of other types don't have to carry RTP, and we don't use them anyway.
     sdp.media
-    |> Enum.reject(&(rejected?(&1) or data_channel?(&1)))
+    |> Enum.filter(&(audio_or_video?(&1) and not rejected?(&1)))
     |> Enum.all?(&(ExSDP.get_attribute(&1, :rtcp_mux) == :rtcp_mux))
     |> case do
       true -> :ok
@@ -381,6 +382,9 @@ defmodule ExWebRTC.SDPUtils do
   def data_channel?(%ExSDP.Media{fmt: "webrtc-datachannel"}), do: true
   def data_channel?(%ExSDP.Media{fmt: ["webrtc-datachannel"]}), do: true
   def data_channel?(%ExSDP.Media{}), do: false
+
+  @spec audio_or_video?(ExSDP.Media.t()) :: boolean()
+  def audio_or_video?(%ExSDP.Media{type: type}), do: type in [:audio, :video]
 
   defp do_get_ice_credentials(sdp_or_mline) do
     ice_ufrag =

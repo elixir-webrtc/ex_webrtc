@@ -1736,6 +1736,190 @@ defmodule ExWebRTC.PeerConnectionTest do
     refute_receive {:ex_webrtc, ^pc2, :negotiation_needed}, 0
   end
 
+  test "rejects mlines of unsupported media types" do
+    {:ok, pc} = PeerConnection.start_link()
+
+    text_mline =
+      ExSDP.Media.new("text", 9, "UDP/TLS/RTP/SAVPF", [98])
+      |> ExSDP.add_attributes([:rtcp_mux, :sendrecv])
+      |> ExSDP.add_attributes(
+        setup: :active,
+        mid: "0",
+        ice_ufrag: "someufrag",
+        ice_pwd: "somepwd",
+        fingerprint: {:sha256, @fingerprint}
+      )
+      |> ExSDP.add_attribute(%ExSDP.Attribute.RTPMapping{
+        payload_type: 98,
+        encoding: "t140",
+        clock_rate: 1000
+      })
+
+    audio_mline =
+      @audio_mline
+      |> ExSDP.delete_attribute(:mid)
+      |> ExSDP.add_attribute({:mid, "1"})
+      |> ExSDP.add_attribute(%ExSDP.Attribute.RTPMapping{
+        payload_type: 108,
+        encoding: "opus",
+        clock_rate: 48_000,
+        params: 2
+      })
+
+    sdp =
+      ExSDP.new()
+      |> ExSDP.add_attribute(%ExSDP.Attribute.Group{semantics: "BUNDLE", mids: [0, 1]})
+      |> ExSDP.add_media([text_mline, audio_mline])
+      |> to_string()
+
+    offer = %SessionDescription{type: :offer, sdp: sdp}
+    :ok = PeerConnection.set_remote_description(pc, offer)
+
+    # RTP sent on the unsupported mline is dropped
+    packet = ExRTP.Packet.new(<<0>>, payload_type: 98) |> ExRTP.Packet.encode()
+    send(pc, {:dtls_transport, self(), {:rtp, packet}})
+
+    {:ok, answer} = PeerConnection.create_answer(pc)
+    :ok = PeerConnection.set_local_description(pc, answer)
+
+    assert [%ExSDP.Media{type: :text, port: 0}, %ExSDP.Media{type: :audio, port: 9}] =
+             ExSDP.parse!(answer.sdp).media
+
+    assert [%RTPTransceiver{kind: :audio, mid: "1"}] = PeerConnection.get_transceivers(pc)
+
+    assert_receive {:ex_webrtc, ^pc, {:track, %MediaStreamTrack{kind: :audio}}}
+    refute_receive {:ex_webrtc, ^pc, {:track, _track}}, 0
+
+    # the rejected mline has to stay in place in subsequent offers
+    {:ok, offer} = PeerConnection.create_offer(pc)
+    :ok = PeerConnection.set_local_description(pc, offer)
+
+    assert [%ExSDP.Media{type: :text, port: 0}, %ExSDP.Media{type: :audio, port: 9}] =
+             ExSDP.parse!(offer.sdp).media
+  end
+
+  test "rejects non-RTP mlines that don't have rtcp-mux" do
+    {:ok, pc} = PeerConnection.start_link()
+
+    bfcp_mline =
+      %ExSDP.Media{@audio_mline | type: :application, protocol: "UDP/TLS/BFCP", fmt: "*"}
+      |> ExSDP.delete_attributes([:rtcp_mux, :sendrecv])
+
+    offer = build_offer([bfcp_mline, opus_mline()])
+    :ok = PeerConnection.set_remote_description(pc, offer)
+    {:ok, answer} = PeerConnection.create_answer(pc)
+    :ok = PeerConnection.set_local_description(pc, answer)
+
+    assert [%ExSDP.Media{type: :application, port: 0}, %ExSDP.Media{type: :audio, port: 9}] =
+             ExSDP.parse!(answer.sdp).media
+  end
+
+  test "keeps mline indices when a data channel and an unsupported mline come first" do
+    {:ok, pc} = PeerConnection.start_link()
+
+    data_mline =
+      %ExSDP.Media{
+        @audio_mline
+        | type: :application,
+          protocol: "UDP/DTLS/SCTP",
+          fmt: "webrtc-datachannel"
+      }
+      |> ExSDP.delete_attributes([:rtcp_mux, :sendrecv])
+      |> ExSDP.add_attribute({"sctp-port", "5000"})
+
+    text_mline = %ExSDP.Media{@audio_mline | type: :text, fmt: [98]}
+
+    offer = build_offer([data_mline, text_mline, opus_mline()])
+    :ok = PeerConnection.set_remote_description(pc, offer)
+    {:ok, answer} = PeerConnection.create_answer(pc)
+    :ok = PeerConnection.set_local_description(pc, answer)
+
+    {:ok, offer} = PeerConnection.create_offer(pc)
+
+    assert [
+             %ExSDP.Media{type: :application, port: 9},
+             %ExSDP.Media{type: :text, port: 0},
+             %ExSDP.Media{type: :audio, port: 9}
+           ] = ExSDP.parse!(offer.sdp).media
+
+    :ok = PeerConnection.set_local_description(pc, offer)
+  end
+
+  test "stops the transceiver when renegotiation changes its mline to an unsupported type" do
+    {:ok, pc} = PeerConnection.start_link()
+
+    answer = fn type, mid, codec ->
+      mline =
+        %ExSDP.Media{@audio_mline | type: type, fmt: [codec.payload_type]}
+        |> ExSDP.delete_attribute(:mid)
+        |> ExSDP.add_attribute({:mid, mid})
+        |> ExSDP.add_attribute(codec)
+
+      sdp =
+        ExSDP.new()
+        |> ExSDP.add_attribute(%ExSDP.Attribute.Group{semantics: "BUNDLE", mids: [mid]})
+        |> ExSDP.add_media(mline)
+        |> to_string()
+
+      :ok = PeerConnection.set_remote_description(pc, %SessionDescription{type: :offer, sdp: sdp})
+      {:ok, answer} = PeerConnection.create_answer(pc)
+      :ok = PeerConnection.set_local_description(pc, answer)
+      ExSDP.parse!(answer.sdp).media
+    end
+
+    opus = %ExSDP.Attribute.RTPMapping{
+      payload_type: 108,
+      encoding: "opus",
+      clock_rate: 48_000,
+      params: 2
+    }
+
+    t140 = %ExSDP.Attribute.RTPMapping{payload_type: 98, encoding: "t140", clock_rate: 1000}
+    vp8 = %ExSDP.Attribute.RTPMapping{payload_type: 96, encoding: "VP8", clock_rate: 90_000}
+
+    assert [%ExSDP.Media{port: 9}] = answer.("audio", "0", opus)
+    assert_receive {:ex_webrtc, ^pc, {:track, %MediaStreamTrack{kind: :audio, id: track_id}}}
+
+    assert [%ExSDP.Media{type: :text, port: 0}] = answer.("text", "0", t140)
+    assert_receive {:ex_webrtc, ^pc, {:track_muted, ^track_id}}
+    assert_receive {:ex_webrtc, ^pc, {:track_ended, ^track_id}}
+    assert [] = PeerConnection.get_transceivers(pc)
+
+    # The remote peer can reuse the rejected slot with a new mid.
+    assert [%ExSDP.Media{type: :video, port: 9}] = answer.("video", "2", vp8)
+    assert [%RTPTransceiver{kind: :video, mid: "2"}] = PeerConnection.get_transceivers(pc)
+    assert_receive {:ex_webrtc, ^pc, {:track, %MediaStreamTrack{kind: :video}}}
+  end
+
+  defp opus_mline() do
+    ExSDP.add_attribute(@audio_mline, %ExSDP.Attribute.RTPMapping{
+      payload_type: 108,
+      encoding: "opus",
+      clock_rate: 48_000,
+      params: 2
+    })
+  end
+
+  # Uses the position of each mline as its mid.
+  defp build_offer(mlines) do
+    mlines =
+      mlines
+      |> Enum.with_index()
+      |> Enum.map(fn {mline, idx} ->
+        mline |> ExSDP.delete_attribute(:mid) |> ExSDP.add_attribute({:mid, "#{idx}"})
+      end)
+
+    mids = Enum.to_list(0..(length(mlines) - 1))
+
+    sdp =
+      ExSDP.new()
+      |> ExSDP.add_attribute(%ExSDP.Attribute.Group{semantics: "BUNDLE", mids: mids})
+      |> ExSDP.add_media(mlines)
+      |> to_string()
+
+    %SessionDescription{type: :offer, sdp: sdp}
+  end
+
   defp assert_linked_dead(links) do
     Enum.each(links, fn link ->
       if Process.info(link)[:registered_name] != ExWebRTC.Registry.PIDPartition0 do
