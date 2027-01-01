@@ -2112,9 +2112,8 @@ defmodule ExWebRTC.PeerConnection do
       state = %{state | config: config, twcc_extension_id: twcc_id}
 
       transceivers =
-        sdp.media
-        |> Enum.reject(&SDPUtils.data_channel?/1)
-        |> process_mlines_remote(
+        process_mlines_remote(
+          sdp.media,
           state.transceivers,
           type,
           Map.keys(state.demuxer.ssrc_to_mid),
@@ -2349,8 +2348,8 @@ defmodule ExWebRTC.PeerConnection do
 
   # See W3C WebRTC 4.4.1.4-4.7.10.2
   defp process_mlines_remote(mlines, transceivers, sdp_type, demuxer_ssrcs, config, owner) do
-    # we don't create transceivers for media types we don't support,
-    # but we have to keep the original mline indices
+    # we don't create transceivers for data channels and media types
+    # we don't support, but we have to keep the original mline indices
     mlines_idx =
       mlines
       |> Enum.with_index()
